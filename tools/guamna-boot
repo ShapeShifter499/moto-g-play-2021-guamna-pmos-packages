@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""RAM-boot a Nura/postmarketOS boot.img on the Moto G Play 2021 (guamna).
+
+The Moto bootloader only boots images whose dtb section holds its own SoC
+base DTBs (it then overlays the dtbo partition). Linux ignores that section:
+linux-motorola-guamna carries the mainline DTB inside the kernel. So the
+boot.img that pmbootstrap builds gets its dtb section swapped for the phone's
+own before booting. That DTB is read from the phone, never redistributed.
+
+  guamna-boot extract-dtb        phone in Android with adb root: save the dtb
+                                 section of the active slot's boot partition
+  guamna-boot repack IN OUT      replace the dtb section of IN, write OUT
+  guamna-boot boot IMG           repack IMG and `fastboot boot` it (RAM only,
+                                 nothing is flashed); reboots to the
+                                 bootloader over adb when needed
+
+The saved DTB lives in $GUAMNA_ABL_DTB, default ~/.local/share/guamna/abl-dtb.
+Needs android-tools (adb, fastboot, mkbootimg, unpack_bootimg).
+"""
+import os, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+
+DTB = Path(os.environ.get("GUAMNA_ABL_DTB",
+                          Path.home() / ".local/share/guamna/abl-dtb"))
+CONSOLE = "console=ttyMSM0,115200n8"
+
+
+def run(*args, **kw):
+    return subprocess.run(args, check=True, **kw)
+
+
+def die(msg):
+    sys.exit(f"guamna-boot: {msg}")
+
+
+def check_dtb(data):
+    if data[:4] != b"\xd0\x0d\xfe\xed" or b"qcom,bengal" not in data:
+        die("that is not a Qualcomm bengal (SM4250/SM6115) DTB section")
+
+
+def extract_dtb():
+    run("adb", "root", stdout=subprocess.DEVNULL)
+    run("adb", "wait-for-device")
+    slot = run("adb", "shell", "getprop ro.boot.slot_suffix",
+               capture_output=True, text=True).stdout.strip()
+    if slot not in ("_a", "_b"):
+        die(f"unexpected slot suffix {slot!r}; is the phone in Android?")
+    with tempfile.TemporaryDirectory() as tmp:
+        img = Path(tmp) / "boot.img"
+        with open(img, "wb") as f:
+            run("adb", "exec-out", f"dd if=/dev/block/by-name/boot{slot} 2>/dev/null", stdout=f)
+        run("unpack_bootimg", "--boot_img", str(img), "--out", f"{tmp}/u",
+            stdout=subprocess.DEVNULL)
+        data = Path(f"{tmp}/u/dtb").read_bytes()
+    check_dtb(data)
+    DTB.parent.mkdir(parents=True, exist_ok=True)
+    DTB.write_bytes(data)
+    print(f"saved the boot{slot} dtb section ({len(data)} bytes) to {DTB}")
+
+
+def repack(src, dst):
+    if not DTB.exists():
+        die(f"no saved DTB at {DTB}; run `guamna-boot extract-dtb` first")
+    check_dtb(DTB.read_bytes())
+    with tempfile.TemporaryDirectory() as tmp:
+        out = run("unpack_bootimg", "--boot_img", src, "--out", tmp,
+                  "--format", "mkbootimg", "-0",
+                  capture_output=True).stdout.decode().split("\0")
+        args = out[:-1] if out and out[-1] == "" else out   # keep empty values
+        if "--dtb" not in args:
+            die(f"{src} has no dtb section (needs boot image header v2)")
+        args[args.index("--dtb") + 1] = str(DTB)
+        cmdline = args[args.index("--cmdline") + 1] if "--cmdline" in args else ""
+        if CONSOLE not in cmdline.split():
+            die(f"the command line lacks {CONSOLE}: the bootloader would reset")
+        run("mkbootimg", *args, "-o", dst, cwd=tmp)
+    print(f"wrote {dst}")
+
+
+def fastboot_ready():
+    r = subprocess.run(["fastboot", "devices"], capture_output=True, text=True)
+    return "fastboot" in r.stdout
+
+
+def boot(src):
+    with tempfile.TemporaryDirectory() as tmp:
+        img = f"{tmp}/guamna-boot.img"
+        repack(src, img)
+        if not fastboot_ready():
+            run("adb", "reboot", "bootloader")
+            for _ in range(60):
+                if fastboot_ready():
+                    break
+                time.sleep(1)
+            else:
+                die("the phone did not reach fastboot")
+        run("fastboot", "boot", img)
+
+
+def main(argv):
+    for tool in ("adb", "fastboot", "mkbootimg", "unpack_bootimg"):
+        if not shutil.which(tool):
+            die(f"{tool} not found (android-tools)")
+    if len(argv) == 2 and argv[1] == "extract-dtb":
+        extract_dtb()
+    elif len(argv) == 4 and argv[1] == "repack":
+        repack(argv[2], argv[3])
+    elif len(argv) == 3 and argv[1] == "boot":
+        boot(argv[2])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv)
