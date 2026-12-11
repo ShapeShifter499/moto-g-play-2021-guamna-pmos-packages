@@ -1,3 +1,4 @@
 *.img
 *.dtb
 abl-dtb
+__pycache__/
