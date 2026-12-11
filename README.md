@@ -22,6 +22,16 @@ guamna-boot boot boot.img          # e.g. from `pmbootstrap export`
 guamna-boot repack in.img out.img  # just write the repacked image
 ```
 
+From a running Nura install, get back to fastboot with
+`sudo systemctl reboot --reboot-argument=bootloader` (current systemd rejects the old
+`systemctl reboot bootloader` form). Boot the image the install keeps up to date,
+`/boot/boot.img` on the SD, so a kernel or initramfs upgrade on the phone carries over:
+
+```sh
+scp user@172.16.42.1:/boot/boot.img boot-sd.img
+guamna-boot boot boot-sd.img
+```
+
 Needs Python 3 and android-tools (adb, fastboot, mkbootimg, unpack_bootimg). The DTB is
 saved to `~/.local/share/guamna/abl-dtb` (override with `$GUAMNA_ABL_DTB`) and is never
 committed anywhere.

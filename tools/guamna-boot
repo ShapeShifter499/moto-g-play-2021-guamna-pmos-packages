@@ -60,6 +60,9 @@ def extract_dtb():
 
 
 def repack(src, dst):
+    # mkbootimg runs inside the temp dir below: resolve paths first, or a
+    # relative dst is written into the temp dir and deleted with it.
+    src, dst = os.path.abspath(src), os.path.abspath(dst)
     if not DTB.exists():
         die(f"no saved DTB at {DTB}; run `guamna-boot extract-dtb` first")
     check_dtb(DTB.read_bytes())
